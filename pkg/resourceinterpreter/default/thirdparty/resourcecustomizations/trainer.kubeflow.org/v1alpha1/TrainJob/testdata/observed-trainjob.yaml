@@ -1,0 +1,16 @@
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: pytorch-distributed-training
+  namespace: kubeflow
+status:
+  conditions:
+  - type: Running
+    status: "True"
+    lastTransitionTime: "2024-01-15T10:30:00Z"
+    reason: "JobRunning"
+    message: "Training job is running"
+  startTime: "2024-01-15T10:25:00Z"
+  active: 4
+  succeeded: 0
+  failed: 0

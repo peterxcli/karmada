@@ -1,0 +1,72 @@
+apiVersion: config.karmada.io/v1alpha1
+kind: ResourceInterpreterCustomization
+metadata:
+  name: declarative-configuration-sparkapplication-tests
+spec:
+  target:
+    apiVersion: sparkoperator.k8s.io/v1beta2
+    kind: SparkApplication
+  customizations:
+    healthInterpretation:
+      luaScript: >
+        function InterpretHealth(observedObj)
+          if observedObj == nil or observedObj.status == nil or observedObj.status.applicationState == nil then
+            return false
+          end
+          local state = observedObj.status.applicationState.state
+          if state == 'RUNNING' or state == 'COMPLETED' then
+            return true
+          end
+          if state == 'FAILED' or state == 'SUBMISSION_FAILED' then
+            return false
+          end
+          return false
+        end
+    statusReflection:
+      luaScript: >
+        function ReflectStatus(observedObj)
+          local status = {}
+          if observedObj ~= nil and observedObj.status ~= nil then
+            status.applicationState = observedObj.status.applicationState
+            status.driverInfo = observedObj.status.driverInfo
+            status.executionAttempts = observedObj.status.executionAttempts
+            status.lastSubmissionAttemptTime = observedObj.status.lastSubmissionAttemptTime
+            status.terminationTime = observedObj.status.terminationTime
+          end
+          return status
+        end
+    dependencyInterpretation:
+      luaScript: >
+        function GetDependencies(desiredObj)
+          local refs = {}
+          local idx = 1
+          local function addRef(apiVersion, kind, name, namespace)
+            if name ~= nil and name ~= '' then
+              local r = { apiVersion = apiVersion, kind = kind, name = name, namespace = namespace }
+              refs[idx] = r
+              idx = idx + 1
+            end
+          end
+          local ns = ''
+          if desiredObj.metadata ~= nil and desiredObj.metadata.namespace ~= nil then
+            ns = desiredObj.metadata.namespace
+          end
+          if desiredObj.spec ~= nil and desiredObj.spec.imagePullSecrets ~= nil then
+            for i, v in pairs(desiredObj.spec.imagePullSecrets) do
+              if v.name ~= nil and v.name ~= '' then
+                addRef('v1', 'Secret', v.name, ns)
+              end
+            end
+          end
+          if desiredObj.spec ~= nil and desiredObj.spec.driver ~= nil then
+            if desiredObj.spec.driver.serviceAccount ~= nil and desiredObj.spec.driver.serviceAccount ~= '' then
+              addRef('v1', 'ServiceAccount', desiredObj.spec.driver.serviceAccount, ns)
+            end
+          end
+          if desiredObj.spec ~= nil and desiredObj.spec.executor ~= nil then
+            if desiredObj.spec.executor.serviceAccount ~= nil and desiredObj.spec.executor.serviceAccount ~= '' then
+              addRef('v1', 'ServiceAccount', desiredObj.spec.executor.serviceAccount, ns)
+            end
+          end
+          return refs
+        end

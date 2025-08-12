@@ -1,0 +1,182 @@
+apiVersion: config.karmada.io/v1alpha1
+kind: ResourceInterpreterCustomization
+metadata:
+  name: declarative-configuration-trainjob
+spec:
+  target:
+    apiVersion: trainer.kubeflow.org/v1alpha1
+    kind: TrainJob
+  customizations:
+    replicaResource:
+      luaScript: >
+        local kube = require("kube")
+
+        -- Compute total replicas and resource requirements for a TrainJob
+        -- TrainJob commonly defines worker/ps/chief/launcher replicas; we sum them.
+        function GetReplicas(obj)
+          local function getInt(v, def)
+            if v == nil then return def end
+            if type(v) == 'number' then return v end
+            return def
+          end
+
+          local total = 0
+          local requires = kube.accuratePodRequirements({ spec = {} })
+
+          if obj.spec ~= nil then
+            -- Sum known roles if present
+            if obj.spec.worker ~= nil then
+              total = total + getInt(obj.spec.worker.replicas, 0)
+              if obj.spec.worker.template ~= nil then
+                requires = kube.accuratePodRequirements(obj.spec.worker.template)
+              end
+            end
+            if obj.spec.ps ~= nil then
+              total = total + getInt(obj.spec.ps.replicas, 0)
+            end
+            if obj.spec.chief ~= nil then
+              total = total + getInt(obj.spec.chief.replicas, 0)
+            end
+            if obj.spec.launcher ~= nil then
+              total = total + getInt(obj.spec.launcher.replicas, 0)
+              if obj.spec.launcher.template ~= nil then
+                requires = kube.accuratePodRequirements(obj.spec.launcher.template)
+              end
+            end
+          end
+
+          if total <= 0 then
+            total = 1
+          end
+
+          -- Populate node claims from any provided pod template (prefer worker)
+          local nodeClaim = {}
+          if obj.spec ~= nil and obj.spec.worker ~= nil and obj.spec.worker.template ~= nil and obj.spec.worker.template.spec ~= nil then
+            nodeClaim.nodeSelector = obj.spec.worker.template.spec.nodeSelector
+            nodeClaim.tolerations = obj.spec.worker.template.spec.tolerations
+          end
+
+          local result = { resourceRequest = requires.resourceRequest or {}, nodeClaim = nodeClaim }
+          if obj.metadata ~= nil and obj.metadata.namespace ~= nil then
+            result.namespace = obj.metadata.namespace
+          end
+
+          return total, result
+        end
+    replicaRevision:
+      luaScript: >
+        -- Scale worker replicas primarily; fall back to launcher when workers absent.
+        function ReviseReplica(obj, replica)
+          local desired = replica
+          if desired < 1 then desired = 1 end
+          if obj.spec == nil then obj.spec = {} end
+
+          if obj.spec.worker ~= nil then
+            if obj.spec.worker.replicas == nil or obj.spec.worker.replicas ~= desired then
+              obj.spec.worker.replicas = desired
+            end
+            return obj
+          end
+          if obj.spec.launcher ~= nil then
+            obj.spec.launcher.replicas = desired
+            return obj
+          end
+          -- If no known component, set a generic replicas field if supported
+          obj.spec.replicas = desired
+          return obj
+        end
+    healthInterpretation:
+      luaScript: >
+        -- Consider TrainJob healthy when status.condition indicates Succeeded or Running
+        function InterpretHealth(observedObj)
+          if observedObj == nil or observedObj.status == nil then
+            return false
+          end
+          local c = observedObj.status.conditions
+          if c ~= nil then
+            for i, cond in pairs(c) do
+              if cond.type == 'Succeeded' and (cond.status == true or cond.status == 'True') then
+                return true
+              end
+              if cond.type == 'Running' and (cond.status == true or cond.status == 'True') then
+                return true
+              end
+              if cond.type == 'Failed' and (cond.status == true or cond.status == 'True') then
+                return false
+              end
+            end
+          end
+          return false
+        end
+    statusReflection:
+      luaScript: >
+        function ReflectStatus(observedObj)
+          local status = {}
+          if observedObj ~= nil and observedObj.status ~= nil then
+            status.conditions = observedObj.status.conditions
+            status.startTime = observedObj.status.startTime
+            status.completionTime = observedObj.status.completionTime
+            status.active = observedObj.status.active
+            status.succeeded = observedObj.status.succeeded
+            status.failed = observedObj.status.failed
+          end
+          return status
+        end
+    statusAggregation:
+      luaScript: >
+        function AggregateStatus(desiredObj, statusItems)
+          if desiredObj.status == nil then desiredObj.status = {} end
+          if statusItems == nil then return desiredObj end
+          local merged = {conditions = {}}
+          for i = 1, #statusItems do
+            local s = statusItems[i].status
+            if s ~= nil then
+              merged.startTime = merged.startTime or s.startTime
+              merged.completionTime = merged.completionTime or s.completionTime
+              merged.active = s.active or merged.active
+              merged.succeeded = s.succeeded or merged.succeeded
+              merged.failed = s.failed or merged.failed
+              if s.conditions ~= nil then
+                merged.conditions = s.conditions
+              end
+            end
+          end
+          desiredObj.status = merged
+          return desiredObj
+        end
+    dependencyInterpretation:
+      luaScript: >
+        local kube = require("kube")
+        function GetDependencies(desiredObj)
+          local refs = {}
+          local idx = 1
+          local ns = ''
+          if desiredObj ~= nil and desiredObj.metadata ~= nil and desiredObj.metadata.namespace ~= nil then
+            ns = desiredObj.metadata.namespace
+          end
+          local function addAllFromTemplate(tmpl)
+            if tmpl ~= nil then
+              local deps = kube.getPodDependencies(tmpl, ns)
+              for i = 1, #deps do
+                refs[idx] = deps[i]
+                idx = idx + 1
+              end
+            end
+          end
+          if desiredObj.spec ~= nil then
+            if desiredObj.spec.worker ~= nil then addAllFromTemplate(desiredObj.spec.worker.template) end
+            if desiredObj.spec.ps ~= nil then addAllFromTemplate(desiredObj.spec.ps.template) end
+            if desiredObj.spec.chief ~= nil then addAllFromTemplate(desiredObj.spec.chief.template) end
+            if desiredObj.spec.launcher ~= nil then addAllFromTemplate(desiredObj.spec.launcher.template) end
+          end
+          return refs
+        end
+    retention:
+      luaScript: >
+        function Retain(desiredObj, observedObj)
+          if observedObj ~= nil and observedObj.status ~= nil then
+            desiredObj.status = observedObj.status
+          end
+          return desiredObj
+        end
+

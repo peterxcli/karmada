@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(mkdir:*)",
+      "Bash(make:*)",
+      "Bash(go mod:*)",
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go clean:*)",
+      "Bash(find:*)",
+      "Bash(kubectl:*)",
+      "Bash(hack/local-up-karmada.sh:*)",
+      "Bash(chmod:*)",
+      "Bash(./test-interpreters-k8s.sh:*)"
+    ],
+    "deny": []
+  }
+}

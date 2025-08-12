@@ -1,0 +1,404 @@
+# SparkApplication Example: ML Pipeline across Multiple Clusters
+#
+# This example demonstrates how to run a Spark ML pipeline across multiple
+# compute clusters using Karmada's SparkApplication support.
+
+---
+# 1. SparkApplication Resource
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: spark-ml-feature-pipeline
+  namespace: data-processing
+  labels:
+    app: spark-ml-pipeline
+    pipeline: feature-engineering
+    version: v2.1.0
+spec:
+  type: Scala
+  mode: cluster
+  image: "gcr.io/spark-operator/spark:v3.4.0"
+  imagePullPolicy: Always
+  
+  mainClass: com.company.ml.FeaturePipeline
+  mainApplicationFile: "s3a://ml-artifacts/feature-pipeline-2.1.0.jar"
+  
+  arguments:
+  - "--input-path=s3a://raw-data/customer-events/"
+  - "--output-path=s3a://processed-data/features/"
+  - "--date=$(date +%Y-%m-%d)"
+  - "--enable-dynamic-allocation=true"
+  
+  sparkConf:
+    "spark.sql.adaptive.enabled": "true"
+    "spark.sql.adaptive.coalescePartitions.enabled": "true" 
+    "spark.serializer": "org.apache.spark.serializer.KryoSerializer"
+    "spark.sql.execution.arrow.pyspark.enabled": "true"
+    "spark.kubernetes.allocation.batch.size": "10"
+    "spark.kubernetes.allocation.batch.delay": "1s"
+    # S3 Configuration
+    "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem"
+    "spark.hadoop.fs.s3a.aws.credentials.provider": "com.amazonaws.auth.DefaultAWSCredentialsProviderChain"
+    "spark.hadoop.fs.s3a.fast.upload": "true"
+    "spark.hadoop.fs.s3a.multipart.size": "67108864"
+  
+  hadoopConf:
+    "fs.s3a.connection.ssl.enabled": "true"
+    "fs.s3a.endpoint": "s3.amazonaws.com"
+    "fs.s3a.path.style.access": "false"
+  
+  sparkVersion: "3.4.0"
+  
+  restartPolicy:
+    type: OnFailure
+    onFailureRetries: 3
+    onFailureRetryInterval: 10
+    onSubmissionFailureRetries: 5
+    onSubmissionFailureRetryInterval: 20
+  
+  # Dynamic allocation configuration
+  dynamicAllocation:
+    enabled: true
+    initialExecutors: 4
+    minExecutors: 2
+    maxExecutors: 20
+    targetExecutorsPerCore: 2
+  
+  # Driver configuration
+  driver:
+    cores: 2
+    coreLimit: "2000m"
+    memory: "4g"
+    memoryOverhead: "1g"
+    
+    labels:
+      version: "3.4.0"
+      component: driver
+      pipeline: feature-engineering
+    
+    serviceAccount: spark-operator
+    
+    env:
+    - name: AWS_REGION
+      value: "us-west-2"
+    - name: SPARK_CONF_DIR
+      value: "/opt/spark/conf"
+    
+    envSecretKeyRefs:
+      AWS_ACCESS_KEY_ID:
+        name: aws-credentials
+        key: access-key-id
+      AWS_SECRET_ACCESS_KEY:
+        name: aws-credentials
+        key: secret-access-key
+    
+    volumeMounts:
+    - name: spark-conf
+      mountPath: /opt/spark/conf
+    - name: ml-config
+      mountPath: /app/config
+    
+    nodeSelector:
+      workload-type: compute-optimized
+    
+    tolerations:
+    - key: spark-driver
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  
+  # Executor configuration  
+  executor:
+    cores: 4
+    coreLimit: "4000m"
+    memory: "8g"
+    memoryOverhead: "2g"
+    instances: 4  # Initial instances, will be managed by dynamic allocation
+    
+    labels:
+      version: "3.4.0"
+      component: executor
+      pipeline: feature-engineering
+    
+    serviceAccount: spark-operator
+    
+    env:
+    - name: AWS_REGION
+      value: "us-west-2"
+    - name: SPARK_CONF_DIR
+      value: "/opt/spark/conf"
+    
+    envSecretKeyRefs:
+      AWS_ACCESS_KEY_ID:
+        name: aws-credentials
+        key: access-key-id
+      AWS_SECRET_ACCESS_KEY:
+        name: aws-credentials
+        key: secret-access-key
+    
+    volumeMounts:
+    - name: spark-conf
+      mountPath: /opt/spark/conf
+    - name: ml-config
+      mountPath: /app/config
+    - name: local-storage
+      mountPath: /tmp/spark-local
+    
+    nodeSelector:
+      workload-type: memory-optimized
+    
+    tolerations:
+    - key: spark-executor
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+      
+    # Local storage for spill data
+    volumes:
+    - name: local-storage
+      hostPath:
+        path: /tmp/spark-local
+        type: DirectoryOrCreate
+  
+  # Volumes shared between driver and executors
+  volumes:
+  - name: spark-conf
+    configMap:
+      name: spark-configuration
+  - name: ml-config
+    configMap:
+      name: ml-pipeline-config
+  
+  # Monitoring configuration
+  monitoring:
+    enabled: true
+    prometheus:
+      jmxExporterJar: "/prometheus/jmx_prometheus_javaagent-0.17.0.jar"
+      port: 8090
+    exposeDriverMetrics: true
+    exposeExecutorMetrics: true
+
+---
+# 2. PropagationPolicy for Multi-Cluster Distribution
+apiVersion: policy.karmada.io/v1alpha1
+kind: PropagationPolicy
+metadata:
+  name: sparkapplication-propagation-policy
+  namespace: data-processing
+spec:
+  resourceSelectors:
+  - apiVersion: sparkoperator.k8s.io/v1beta2
+    kind: SparkApplication
+    name: spark-ml-feature-pipeline
+  
+  placement:
+    # Target clusters with adequate compute resources
+    clusterAffinity:
+      clusterNames:
+      - compute-cluster-us-west-1
+      - compute-cluster-us-west-2
+      - compute-cluster-us-east-1
+    
+    # Cluster preferences based on resource availability
+    clusterTolerations:
+    - key: workload-type
+      operator: Equal
+      value: data-processing
+      effect: NoSchedule
+    
+    # Spread constraints for load balancing
+    spreadConstraints:
+    - spreadByField: cluster
+      maxSkew: 1
+      whenUnsatisfiable: ScheduleAnyway
+    
+    # Replica scheduling for dynamic allocation
+    replicaScheduling:
+      replicaDivisionPreference: Weighted
+      replicaSchedulingType: Duplicated  # SparkApplication typically runs in single cluster
+      weightPreference:
+        dynamicWeight: AvailableReplicas
+
+---
+# 3. OverridePolicy for Cluster-Specific Optimizations
+apiVersion: policy.karmada.io/v1alpha1
+kind: OverridePolicy
+metadata:
+  name: sparkapplication-override-policy
+  namespace: data-processing
+spec:
+  resourceSelectors:
+  - apiVersion: sparkoperator.k8s.io/v1beta2
+    kind: SparkApplication
+    name: spark-ml-feature-pipeline
+  
+  overrideRules:
+  # US West 1 - High memory instances available
+  - targetCluster:
+      clusterNames:
+      - compute-cluster-us-west-1
+    overriders:
+    - op: replace
+      path: "/spec/executor/memory"
+      value: "16g"
+    - op: replace
+      path: "/spec/executor/memoryOverhead"
+      value: "4g"
+    - op: replace
+      path: "/spec/dynamicAllocation/maxExecutors"
+      value: 30
+  
+  # US East 1 - Different S3 endpoint
+  - targetCluster:
+      clusterNames:
+      - compute-cluster-us-east-1  
+    overriders:
+    - op: replace
+      path: "/spec/hadoopConf/fs.s3a.endpoint"
+      value: "s3.us-east-1.amazonaws.com"
+    - op: replace
+      path: "/spec/driver/env/0/value"
+      value: "us-east-1"
+    - op: replace
+      path: "/spec/executor/env/0/value"
+      value: "us-east-1"
+
+---
+# 4. Supporting ConfigMaps
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-configuration
+  namespace: data-processing
+data:
+  spark-defaults.conf: |
+    spark.sql.adaptive.enabled                    true
+    spark.sql.adaptive.coalescePartitions.enabled true
+    spark.sql.adaptive.skewJoin.enabled           true
+    spark.serializer                              org.apache.spark.serializer.KryoSerializer
+    spark.kryo.unsafe                             true
+    spark.kryoserializer.buffer.max               1g
+    spark.sql.execution.arrow.pyspark.enabled     true
+    
+  log4j.properties: |
+    log4j.rootCategory=WARN, console
+    log4j.appender.console=org.apache.log4j.ConsoleAppender
+    log4j.appender.console.target=System.err
+    log4j.appender.console.layout=org.apache.log4j.PatternLayout
+    log4j.appender.console.layout.ConversionPattern=%d{yy/MM/dd HH:mm:ss} %p %c{1}: %m%n
+    
+    # Settings to quiet third party logs
+    log4j.logger.org.spark_project.jetty=WARN
+    log4j.logger.org.spark_project.jetty.util.component.AbstractLifeCycle=ERROR
+    log4j.logger.org.apache.spark.repl.SparkIMain$exprTyper=INFO
+    log4j.logger.org.apache.spark.repl.SparkILoop$SparkILoopInterpreter=INFO
+    log4j.logger.org.apache.parquet=ERROR
+    log4j.logger.parquet=ERROR
+    log4j.logger.org.apache.hadoop.hive.metastore.RetryingHMSHandler=FATAL
+    log4j.logger.org.apache.hadoop.hive.ql.exec.FunctionRegistry=ERROR
+
+---
+apiVersion: v1
+kind: ConfigMap  
+metadata:
+  name: ml-pipeline-config
+  namespace: data-processing
+data:
+  pipeline.conf: |
+    pipeline {
+      name = "feature-engineering-v2.1"
+      version = "2.1.0"
+      
+      input {
+        format = "parquet"
+        path = "s3a://raw-data/customer-events/"
+        schema_inference = true
+      }
+      
+      transformations {
+        feature_engineering {
+          categorical_features = ["user_segment", "device_type", "campaign_id"]
+          numerical_features = ["session_duration", "page_views", "bounce_rate"]
+          window_functions = true
+          aggregation_window = "7d"
+        }
+        
+        feature_selection {
+          method = "mutual_information"
+          top_k = 100
+          correlation_threshold = 0.95
+        }
+      }
+      
+      output {
+        format = "delta"
+        path = "s3a://processed-data/features/"
+        mode = "overwrite"
+        partitions = ["date", "user_segment"]
+      }
+    }
+
+---
+# 5. Supporting Secret for AWS Credentials
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aws-credentials
+  namespace: data-processing
+type: Opaque
+data:
+  access-key-id: <base64-encoded-access-key>
+  secret-access-key: <base64-encoded-secret-key>
+
+---
+# 6. PropagationPolicy for Supporting Resources
+apiVersion: policy.karmada.io/v1alpha1
+kind: PropagationPolicy
+metadata:
+  name: spark-resources-policy
+  namespace: data-processing
+spec:
+  resourceSelectors:
+  - apiVersion: v1
+    kind: ConfigMap
+    name: spark-configuration
+  - apiVersion: v1
+    kind: ConfigMap
+    name: ml-pipeline-config
+  - apiVersion: v1
+    kind: Secret
+    name: aws-credentials
+  
+  placement:
+    clusterAffinity:
+      clusterNames:
+      - compute-cluster-us-west-1
+      - compute-cluster-us-west-2
+      - compute-cluster-us-east-1
+
+---
+# 7. ServiceAccount and RBAC (if not already exists)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spark-operator
+  namespace: data-processing
+  
+---
+apiVersion: policy.karmada.io/v1alpha1
+kind: PropagationPolicy
+metadata:
+  name: spark-rbac-policy
+  namespace: data-processing
+spec:
+  resourceSelectors:
+  - apiVersion: v1
+    kind: ServiceAccount
+    name: spark-operator
+  
+  placement:
+    clusterAffinity:
+      clusterNames:
+      - compute-cluster-us-west-1
+      - compute-cluster-us-west-2
+      - compute-cluster-us-east-1

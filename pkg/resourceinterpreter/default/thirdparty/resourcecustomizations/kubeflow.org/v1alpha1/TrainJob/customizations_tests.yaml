@@ -1,0 +1,42 @@
+apiVersion: config.karmada.io/v1alpha1
+kind: ResourceInterpreterCustomization
+metadata:
+  name: test-declarative-configuration-trainjob
+spec:
+  target:
+    apiVersion: kubeflow.org/v1alpha1
+    kind: TrainJob
+  testCases:
+  - name: test-trainjob-replica-interpretation
+    description: Test TrainJob replica and requirement interpretation
+    desiredStateFile: testdata/desired-trainjob-pytorch.yaml
+    expectReplicas: 3
+    expectReplicaRequirements:
+      resourceRequest:
+        cpu: "3000m"
+        memory: "6Gi" 
+        nvidia.com/gpu: "3"
+  - name: test-trainjob-replica-revision
+    description: Test TrainJob replica revision
+    desiredStateFile: testdata/desired-trainjob-pytorch.yaml
+    desiredReplicas: 6
+    expectRevisedReplicas: 6
+  - name: test-trainjob-status-reflection
+    description: Test TrainJob status reflection
+    observedStateFile: testdata/observed-trainjob-pytorch.yaml
+    expectStatusReflection:
+      conditions:
+      - type: "Succeeded"
+        status: "True"
+        lastTransitionTime: "2024-01-10T10:30:00Z"
+      replicaStatuses:
+        Master:
+          Succeeded: 1
+        Worker:
+          Succeeded: 2
+      startTime: "2024-01-10T10:00:00Z"
+      completionTime: "2024-01-10T10:30:00Z"
+  - name: test-trainjob-health-interpretation
+    description: Test TrainJob health interpretation
+    observedStateFile: testdata/observed-trainjob-pytorch.yaml
+    expectHealthy: true

@@ -1,0 +1,14 @@
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: spark-pi-example
+  namespace: spark
+status:
+  applicationState:
+    state: "RUNNING"
+  driverInfo:
+    podName: "spark-pi-example-driver"
+    webUIAddress: "10.0.0.1:4040"
+  executionAttempts: 1
+  lastSubmissionAttemptTime: "2024-01-15T10:30:00Z"
+  terminationTime: null

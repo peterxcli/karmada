@@ -1,0 +1,39 @@
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: pytorch-distributed-training
+  namespace: kubeflow
+spec:
+  worker:
+    replicas: 3
+    template:
+      spec:
+        containers:
+        - name: pytorch
+          image: pytorch/pytorch:latest
+          command: ["python", "train.py"]
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+        nodeSelector:
+          accelerator: gpu
+        tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+  ps:
+    replicas: 1
+    template:
+      spec:
+        containers:
+        - name: pytorch
+          image: pytorch/pytorch:latest
+          command: ["python", "train.py"]
+          resources:
+            requests:
+              cpu: "0.5"
+              memory: "1Gi"

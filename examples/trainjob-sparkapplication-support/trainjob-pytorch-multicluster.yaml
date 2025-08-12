@@ -1,0 +1,277 @@
+# TrainJob Example: Distributed PyTorch Training across Multiple Clusters
+#
+# This example demonstrates how to run a distributed PyTorch training job
+# across multiple GPU clusters using Karmada's TrainJob support.
+
+---
+# 1. TrainJob Resource
+apiVersion: kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: pytorch-distributed-training
+  namespace: ml-workloads
+  labels:
+    app: pytorch-training
+    experiment: bert-finetuning
+spec:
+  trainer:
+    image: "kubeflow/trainer:pytorch-latest"
+    command: ["python", "-m", "trainer"]
+    args: 
+    - "--config=/app/training-config.yaml"
+    - "--data-path=/data/bert-dataset"
+    - "--output-path=/outputs/model"
+  
+  # Define different replica types for distributed training
+  replicaSpecs:
+    Master:
+      replicas: 1
+      restartPolicy: OnFailure
+      template:
+        metadata:
+          labels:
+            role: master
+        spec:
+          containers:
+          - name: pytorch
+            image: pytorch/pytorch:1.13.0-cuda11.6-cudnn8-devel
+            command: ["python", "/app/train_bert.py"]
+            args: ["--role=master", "--world-size=5"]
+            resources:
+              requests:
+                cpu: "4"
+                memory: "16Gi"
+                nvidia.com/gpu: "1"
+              limits:
+                cpu: "8"
+                memory: "32Gi"
+                nvidia.com/gpu: "1"
+            env:
+            - name: NCCL_DEBUG
+              value: "INFO"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            volumeMounts:
+            - name: dataset
+              mountPath: /data
+            - name: outputs
+              mountPath: /outputs
+            - name: config
+              mountPath: /app/training-config.yaml
+              subPath: training-config.yaml
+          
+          volumes:
+          - name: dataset
+            persistentVolumeClaim:
+              claimName: bert-dataset-pvc
+          - name: outputs
+            persistentVolumeClaim:
+              claimName: training-outputs-pvc
+          - name: config
+            configMap:
+              name: training-config
+          
+          nodeSelector:
+            accelerator: nvidia-tesla-v100
+          
+          tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+
+    Worker:
+      replicas: 4
+      restartPolicy: OnFailure
+      template:
+        metadata:
+          labels:
+            role: worker
+        spec:
+          containers:
+          - name: pytorch
+            image: pytorch/pytorch:1.13.0-cuda11.6-cudnn8-devel
+            command: ["python", "/app/train_bert.py"]
+            args: ["--role=worker", "--world-size=5"]
+            resources:
+              requests:
+                cpu: "4"
+                memory: "16Gi"
+                nvidia.com/gpu: "1"
+              limits:
+                cpu: "8" 
+                memory: "32Gi"
+                nvidia.com/gpu: "1"
+            env:
+            - name: NCCL_DEBUG
+              value: "INFO"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            volumeMounts:
+            - name: dataset
+              mountPath: /data
+            - name: outputs
+              mountPath: /outputs
+            - name: config
+              mountPath: /app/training-config.yaml
+              subPath: training-config.yaml
+          
+          volumes:
+          - name: dataset
+            persistentVolumeClaim:
+              claimName: bert-dataset-pvc
+          - name: outputs
+            persistentVolumeClaim:
+              claimName: training-outputs-pvc
+          - name: config
+            configMap:
+              name: training-config
+          
+          nodeSelector:
+            accelerator: nvidia-tesla-v100
+          
+          tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+
+---
+# 2. PropagationPolicy for Multi-Cluster Distribution
+apiVersion: policy.karmada.io/v1alpha1
+kind: PropagationPolicy
+metadata:
+  name: trainjob-propagation-policy
+  namespace: ml-workloads
+spec:
+  resourceSelectors:
+  - apiVersion: kubeflow.org/v1alpha1
+    kind: TrainJob
+    name: pytorch-distributed-training
+  
+  placement:
+    # Target clusters with GPU capabilities
+    clusterAffinity:
+      clusterNames:
+      - gpu-cluster-us-west
+      - gpu-cluster-us-east
+      - gpu-cluster-eu-west
+    
+    # Spread constraints for better resource utilization
+    spreadConstraints:
+    - spreadByField: cluster
+      maxSkew: 2
+      whenUnsatisfiable: DoNotSchedule
+    
+    # Replica scheduling preferences
+    replicaScheduling:
+      replicaDivisionPreference: Weighted
+      replicaSchedulingType: Divided
+      weightPreference:
+        dynamicWeight: AvailableReplicas
+
+---
+# 3. OverridePolicy for Cluster-Specific Configurations
+apiVersion: policy.karmada.io/v1alpha1
+kind: OverridePolicy
+metadata:
+  name: trainjob-override-policy
+  namespace: ml-workloads
+spec:
+  resourceSelectors:
+  - apiVersion: kubeflow.org/v1alpha1
+    kind: TrainJob
+    name: pytorch-distributed-training
+  
+  overrideRules:
+  # Override for US West cluster - use larger instances
+  - targetCluster:
+      clusterNames:
+      - gpu-cluster-us-west
+    overriders:
+    - op: replace
+      path: "/spec/replicaSpecs/Master/template/spec/containers/0/resources/requests/memory"
+      value: "32Gi"
+    - op: replace
+      path: "/spec/replicaSpecs/Worker/template/spec/containers/0/resources/requests/memory"
+      value: "32Gi"
+  
+  # Override for EU cluster - use different node selector
+  - targetCluster:
+      clusterNames:
+      - gpu-cluster-eu-west
+    overriders:
+    - op: replace
+      path: "/spec/replicaSpecs/Master/template/spec/nodeSelector"
+      value:
+        accelerator: nvidia-tesla-a100
+    - op: replace
+      path: "/spec/replicaSpecs/Worker/template/spec/nodeSelector"  
+      value:
+        accelerator: nvidia-tesla-a100
+
+---
+# 4. Supporting ConfigMap for Training Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: training-config
+  namespace: ml-workloads
+data:
+  training-config.yaml: |
+    model:
+      name: "bert-base-uncased"
+      max_seq_length: 512
+      vocab_size: 30522
+    
+    training:
+      batch_size: 32
+      learning_rate: 2e-5
+      num_epochs: 3
+      warmup_steps: 1000
+      weight_decay: 0.01
+      gradient_accumulation_steps: 1
+      max_grad_norm: 1.0
+    
+    distributed:
+      backend: "nccl"
+      init_method: "env://"
+      world_size: 5
+      
+    data:
+      train_file: "/data/train.jsonl"
+      validation_file: "/data/validation.jsonl"
+      test_file: "/data/test.jsonl"
+    
+    checkpoint:
+      save_steps: 1000
+      save_total_limit: 3
+      output_dir: "/outputs/checkpoints"
+    
+    logging:
+      logging_steps: 100
+      eval_steps: 500
+
+---
+# 5. PropagationPolicy for Supporting Resources
+apiVersion: policy.karmada.io/v1alpha1
+kind: PropagationPolicy
+metadata:
+  name: trainjob-resources-policy
+  namespace: ml-workloads
+spec:
+  resourceSelectors:
+  - apiVersion: v1
+    kind: ConfigMap
+    name: training-config
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    name: bert-dataset-pvc
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    name: training-outputs-pvc
+  
+  placement:
+    clusterAffinity:
+      clusterNames:
+      - gpu-cluster-us-west
+      - gpu-cluster-us-east
+      - gpu-cluster-eu-west
