@@ -15,7 +15,9 @@
       "Bash(kubectl:*)",
       "Bash(hack/local-up-karmada.sh:*)",
       "Bash(chmod:*)",
-      "Bash(./test-interpreters-k8s.sh:*)"
+      "Bash(./test-interpreters-k8s.sh:*)",
+      "Bash(go run:*)",
+      "Bash(./deploy-and-test-k8s.sh)"
     ],
     "deny": []
   }
