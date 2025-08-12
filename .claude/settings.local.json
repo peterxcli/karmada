@@ -17,7 +17,13 @@
       "Bash(chmod:*)",
       "Bash(./test-interpreters-k8s.sh:*)",
       "Bash(go run:*)",
-      "Bash(./deploy-and-test-k8s.sh)"
+      "Bash(./deploy-and-test-k8s.sh)",
+      "Bash(kubectx:*)",
+      "Bash(rm:*)",
+      "Bash(helm repo add:*)",
+      "Bash(helm repo:*)",
+      "Bash(helm install:*)",
+      "Bash(grep:*)"
     ],
     "deny": []
   }

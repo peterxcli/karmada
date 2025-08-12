@@ -27,37 +27,47 @@ import (
 )
 
 func TestTrainJobInterpreterFunctions(t *testing.T) {
-	// Sample TrainJob for testing
+	// Sample TrainJob for testing (using exact test data structure)
 	trainJobYAML := `
-apiVersion: kubeflow.org/v1alpha1
+apiVersion: trainer.kubeflow.org/v1alpha1
 kind: TrainJob
 metadata:
-  name: pytorch-training-job
-  namespace: default
+  name: pytorch-distributed-training
+  namespace: kubeflow
 spec:
-  replicaSpecs:
-    Master:
-      replicas: 1
-      template:
-        spec:
-          containers:
-          - name: pytorch
-            resources:
-              requests:
-                cpu: "1"
-                memory: "2Gi"
-                nvidia.com/gpu: "1"
-    Worker:
-      replicas: 2
-      template:
-        spec:
-          containers:
-          - name: pytorch
-            resources:
-              requests:
-                cpu: "1"
-                memory: "2Gi"
-                nvidia.com/gpu: "1"
+  worker:
+    replicas: 3
+    template:
+      spec:
+        containers:
+        - name: pytorch
+          image: pytorch/pytorch:latest
+          command: ["python", "train.py"]
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+        nodeSelector:
+          accelerator: gpu
+        tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+  ps:
+    replicas: 1
+    template:
+      spec:
+        containers:
+        - name: pytorch
+          image: pytorch/pytorch:latest
+          command: ["python", "train.py"]
+          resources:
+            requests:
+              cpu: "0.5"
+              memory: "1Gi"
 `
 
 	var trainJob unstructured.Unstructured
@@ -70,7 +80,7 @@ spec:
 	accessors := manager.CustomAccessors()
 	
 	trainJobGVK := schema.GroupVersionKind{
-		Group:   "kubeflow.org",
+		Group:   "trainer.kubeflow.org",
 		Version: "v1alpha1", 
 		Kind:    "TrainJob",
 	}
@@ -94,8 +104,8 @@ spec:
 			t.Fatalf("GetReplicas failed: %v", err)
 		}
 		
-		if replicas != 3 { // 1 Master + 2 Workers
-			t.Errorf("Expected 3 replicas, got %d", replicas)
+		if replicas != 4 { // 3 Workers + 1 PS
+			t.Errorf("Expected 4 replicas, got %d", replicas)
 		}
 		
 		// Verify requirements contain expected resources
@@ -243,7 +253,7 @@ func TestInterpreterConfigurationValidity(t *testing.T) {
 	
 	// Test that our configurations are properly loaded
 	expectedConfigs := map[schema.GroupVersionKind]string{
-		{Group: "kubeflow.org", Version: "v1alpha1", Kind: "TrainJob"}:                       "TrainJob",
+		{Group: "trainer.kubeflow.org", Version: "v1alpha1", Kind: "TrainJob"}:               "TrainJob",
 		{Group: "sparkoperator.k8s.io", Version: "v1beta2", Kind: "SparkApplication"}:        "SparkApplication",
 	}
 	

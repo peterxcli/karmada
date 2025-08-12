@@ -37,7 +37,7 @@ func TestTrainJobSparkApplicationSupport(t *testing.T) {
 	
 	// Test TrainJob interpreter
 	trainJobGVK := schema.GroupVersionKind{
-		Group:   "kubeflow.org",
+		Group:   "trainer.kubeflow.org",
 		Version: "v1alpha1",
 		Kind:    "TrainJob",
 	}

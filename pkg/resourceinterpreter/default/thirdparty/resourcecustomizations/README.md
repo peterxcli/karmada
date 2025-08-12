@@ -8,6 +8,8 @@ This directory contains built-in resource interpreter customizations for third-p
 
 **Location**: `trainer.kubeflow.org/v1alpha1/TrainJob/`
 
+> **Note**: This implementation supports the modern Kubeflow Training Operator v2.0+ API. The legacy `kubeflow.org/v1alpha1` API is no longer supported as it's deprecated in favor of `trainer.kubeflow.org/v1alpha1`.
+
 **Features**:
 - **Replica Management**: Supports worker, PS (Parameter Server), chief, and launcher replicas
 - **Resource Requirements**: Extracts CPU/memory requirements from pod templates
